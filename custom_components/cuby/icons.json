@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "sensor": {
+      "gas_level": {
+        "default": "mdi:gas-cylinder"
+      }
+    }
+  }
+}

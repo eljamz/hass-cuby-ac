@@ -1,6 +1,6 @@
 {
   "domain": "cuby",
-  "name": "Cuby A/C Control",
+  "name": "Cuby Smart",
   "codeowners": ["@eljamz"],
   "config_flow": true,
   "documentation": "https://github.com/eljamz/hass-cuby-ac",
@@ -8,5 +8,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/eljamz/hass-cuby-ac/issues",
   "requirements": [],
-  "version": "2.0.0"
+  "version": "2.1.0"
 }

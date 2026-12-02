@@ -1,4 +1,4 @@
-"""The Cuby A/C Control integration."""
+"""The Cuby Smart integration."""
 from __future__ import annotations
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
