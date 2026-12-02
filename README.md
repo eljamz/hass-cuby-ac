@@ -20,17 +20,22 @@ This custom integration (UNOFFICIAL) allows Home Assistant to control **Cuby sma
 6. Enter your credentials:
    - Email: Your Cuby account email
    - Password: Your Cuby account password
-   - Token Expiration: (Optional) Token expiration time in seconds
+
+If Cuby later rejects the password, Home Assistant asks you to sign in again.
 
 ## Features
 
-- Control A/C power (on/off)
-- Set temperature
-- Change operation mode (auto, cool, heat, dry, fan only)
-- Control fan speed
-- Monitor device status
-- View WiFi signal strength
-- Check online status
+For each A/C controller (for example models 200 and 400):
+- A climate entity: power, target temperature (16–30 °C), mode (cool, heat, dry, fan only, auto), fan speed, and vertical and horizontal vane position (on A/Cs that support them). It also shows the room temperature and humidity.
+- Temperature and humidity sensors
+
+For each Cuby Helios gas sensor (model 440):
+- Gas level in percent
+
+For every device:
+- WiFi signal strength and an online/offline sensor (diagnostic)
+
+The integration polls the Cuby cloud once a minute.
 
 ## Troubleshooting
 

@@ -1,36 +1,53 @@
-"""Test the Cuby config flow."""
-from unittest.mock import patch
-import pytest
-from homeassistant import config_entries, data_entry_flow
-from custom_components.cuby.config_flow import CubyConfigFlow
-from custom_components.cuby import DOMAIN
+"""Test the config flow."""
+from homeassistant import config_entries
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.data_entry_flow import FlowResultType
 
-async def test_flow_user_init(hass):
-    """Test the initialization of the form in the first step of the config flow."""
-    result = await hass.config_entries.flow.async_init(
+from custom_components.cuby.api import API_BASE
+from custom_components.cuby.const import DOMAIN
+
+from .conftest import USERNAME
+
+INPUT = {CONF_USERNAME: USERNAME, CONF_PASSWORD: "secret"}
+
+
+async def _start(hass):
+    return await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
-    assert result["type"] == data_entry_flow.RESULT_TYPE_FORM
-    assert result["step_id"] == "user"
 
-async def test_flow_user_success(hass, mock_config, mock_device):
-    """Test successful user config flow."""
-    with patch('custom_components.cuby.CubyAPI.authenticate', return_value=True), \
-         patch('custom_components.cuby.CubyAPI.get_devices', return_value=[mock_device]):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}, data=mock_config
-        )
 
-    assert result["type"] == data_entry_flow.RESULT_TYPE_CREATE_ENTRY
-    assert result["title"] == mock_config["username"]
-    assert result["data"] == mock_config
+async def test_create_entry(hass, cuby_api):
+    result = await _start(hass)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], INPUT)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == INPUT
+    assert result["result"].unique_id == USERNAME
 
-async def test_flow_user_invalid_auth(hass, mock_config):
-    """Test failed config flow due to invalid auth."""
-    with patch('custom_components.cuby.CubyAPI.authenticate', return_value=False):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}, data=mock_config
-        )
 
-    assert result["type"] == data_entry_flow.RESULT_TYPE_FORM
-    assert result["errors"] == {"base": "invalid_auth"} 
+async def test_invalid_auth(hass, aioclient_mock):
+    aioclient_mock.post(f"{API_BASE}/token/{USERNAME}", status=401)
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], INPUT)
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_no_devices(hass, aioclient_mock):
+    aioclient_mock.post(f"{API_BASE}/token/{USERNAME}", json={"token": "tok"})
+    aioclient_mock.get(f"{API_BASE}/devices", json=[])
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], INPUT)
+    assert result["errors"] == {"base": "no_devices"}
+
+
+async def test_reauth(hass, config_entry, cuby_api):
+    config_entry.add_to_hass(hass)
+    result = await config_entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PASSWORD: "new-secret"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data[CONF_PASSWORD] == "new-secret"

@@ -1,68 +1,99 @@
-"""Config flow for Cuby integration."""
+"""Config flow for the Cuby integration."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
 import voluptuous as vol
 
-from homeassistant import config_entries
-from homeassistant.const import CONF_USERNAME, CONF_PASSWORD
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from . import DOMAIN, CubyAPI, CONF_EXPIRATION
+from .api import CubyAPI, CubyAuthError, CubyError
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-DATA_SCHEMA = vol.Schema({
-    vol.Required(CONF_USERNAME): str,
-    vol.Required(CONF_PASSWORD): str,
-    vol.Optional(CONF_EXPIRATION, default=0): vol.All(
-        vol.Coerce(int),
-        vol.Range(min=0)
-    ),
-})
+USER_SCHEMA = vol.Schema(
+    {vol.Required(CONF_USERNAME): str, vol.Required(CONF_PASSWORD): str}
+)
+REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): str})
 
-class CubyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+
+class CubyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Cuby."""
 
     VERSION = 1
 
+    async def _async_validate(self, username: str, password: str) -> str | None:
+        """Check the credentials; return an error key or None."""
+        api = CubyAPI(async_get_clientsession(self.hass), username, password)
+        try:
+            await api.authenticate()
+            devices = await api.async_get_devices()
+        except CubyAuthError:
+            return "invalid_auth"
+        except CubyError:
+            return "cannot_connect"
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Unexpected error validating Cuby credentials")
+            return "unknown"
+        if not devices:
+            return "no_devices"
+        return None
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the initial step."""
-        errors = {}
-
+    ) -> ConfigFlowResult:
+        """Ask for the Cuby account."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            try:
-                api = CubyAPI(
-                    user_input[CONF_USERNAME],
-                    user_input[CONF_PASSWORD],
-                    user_input.get(CONF_EXPIRATION, 0)
+            await self.async_set_unique_id(user_input[CONF_USERNAME])
+            self._abort_if_unique_id_configured()
+            error = await self._async_validate(
+                user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
+            )
+            if error is None:
+                return self.async_create_entry(
+                    title=user_input[CONF_USERNAME],
+                    data={
+                        CONF_USERNAME: user_input[CONF_USERNAME],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
                 )
-
-                if await api.authenticate():
-                    # Check if we can get the device list
-                    devices = await api.get_devices()
-                    if not devices:
-                        errors["base"] = "no_devices"
-                    else:
-                        await self.async_set_unique_id(user_input[CONF_USERNAME])
-                        self._abort_if_unique_id_configured()
-                        
-                        return self.async_create_entry(
-                            title=user_input[CONF_USERNAME],
-                            data=user_input,
-                        )
-                else:
-                    errors["base"] = "invalid_auth"
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
+            errors["base"] = error
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=DATA_SCHEMA,
+            step_id="user", data_schema=USER_SCHEMA, errors=errors
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Start reauthentication after the password was rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the new password."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            error = await self._async_validate(
+                entry.data[CONF_USERNAME], user_input[CONF_PASSWORD]
+            )
+            if error is None:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                )
+            errors["base"] = error
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=REAUTH_SCHEMA,
             errors=errors,
-        ) 
+            description_placeholders={"username": entry.data[CONF_USERNAME]},
+        )

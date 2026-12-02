@@ -1,21 +1,37 @@
 {
-    "config": {
-        "step": {
-            "user": {
-                "data": {
-                    "username": "Correo electrónico",
-                    "password": "Contraseña",
-                    "expiration": "Expiración del token (en segundos, 0 para no expirar)"
-                }
-            }
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "username": "Correo electrónico",
+          "password": "Contraseña"
         },
-        "error": {
-            "invalid_auth": "Autenticación inválida",
-            "no_devices": "No se encontraron dispositivos en la cuenta",
-            "unknown": "Error inesperado"
-        },
-        "abort": {
-            "already_configured": "La cuenta ya está configurada"
+        "description": "Inicia sesión con tu cuenta de la app Cuby Smart."
+      },
+      "reauth_confirm": {
+        "title": "Vuelve a iniciar sesión en Cuby",
+        "description": "Cuby rechazó la contraseña de {username}. Escribe la actual.",
+        "data": {
+          "password": "Contraseña"
         }
+      }
+    },
+    "error": {
+      "invalid_auth": "Correo o contraseña incorrectos",
+      "cannot_connect": "No se pudo conectar con la nube de Cuby",
+      "no_devices": "No se encontraron dispositivos en la cuenta",
+      "unknown": "Error inesperado"
+    },
+    "abort": {
+      "already_configured": "La cuenta ya está configurada",
+      "reauth_successful": "Sesión iniciada de nuevo"
     }
-} 
+  },
+  "entity": {
+    "sensor": {
+      "gas_level": {
+        "name": "Nivel de gas"
+      }
+    }
+  }
+}
