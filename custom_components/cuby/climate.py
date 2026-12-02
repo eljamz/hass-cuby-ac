@@ -1,159 +1,168 @@
-"""Climate platform for Cuby integration."""
+"""Climate platform for the Cuby integration."""
 from __future__ import annotations
 
-import logging
-from typing import Any, Optional
+from typing import Any
 
-from homeassistant.components.climate import ClimateEntity
-from homeassistant.components.climate.const import (
-    ClimateEntityFeature,
-    HVACMode,
+from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     FAN_AUTO,
+    FAN_HIGH,
     FAN_LOW,
     FAN_MEDIUM,
-    FAN_HIGH,
+    ClimateEntity,
+    ClimateEntityFeature,
+    HVACMode,
 )
-from homeassistant.const import (
-    ATTR_TEMPERATURE,
-    UnitOfTemperature,
-)
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import DOMAIN, CubyAPI
+from .api import CubyCommandTimeout, CubyError
+from .coordinator import CubyConfigEntry, CubyCoordinator, to_float
+from .entity import CubyEntity
 
-_LOGGER = logging.getLogger(__name__)
-
-HVAC_MODES = {
-    "off": HVACMode.OFF,
-    "cool": HVACMode.COOL,
-    "heat": HVACMode.HEAT,
-    "auto": HVACMode.AUTO,
-    "dry": HVACMode.DRY,
-    "fan_only": HVACMode.FAN_ONLY,
+# Home Assistant mode -> Cuby `mode`. Off is `power: off` instead.
+HVAC_TO_CUBY = {
+    HVACMode.COOL: "cool",
+    HVACMode.HEAT: "heat",
+    HVACMode.DRY: "dry",
+    HVACMode.FAN_ONLY: "fan",
+    HVACMode.AUTO: "auto",
 }
+CUBY_TO_HVAC = {v: k for k, v in HVAC_TO_CUBY.items()}
 
-FAN_MODES = {
-    "auto": FAN_AUTO,
-    "low": FAN_LOW,
-    "medium": FAN_MEDIUM,
-    "high": FAN_HIGH,
-}
+FAN_MODES = [FAN_AUTO, FAN_LOW, FAN_MEDIUM, FAN_HIGH]
+# Vane positions as the API names them. Not every A/C supports them.
+VERTICAL_VANE = ["auto", "off", "top", "topcenter", "center", "bottomcenter", "bottom"]
+HORIZONTAL_VANE = [
+    "auto", "off", "left", "leftcenter", "center", "rightcenter", "right", "sides",
+]
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: CubyConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the Cuby climate platform from a config entry."""
-    api = hass.data[DOMAIN][entry.entry_id]
-    _LOGGER.debug("Fetching Cuby devices...")
-    devices = await api.get_devices()
-    
-    if not devices:
-        _LOGGER.error("No Cuby devices found")
-        return
-    
-    _LOGGER.debug("Found %d Cuby devices: %s", len(devices), devices)
-    
-    entities = []
-    for device in devices:
-        _LOGGER.info("Adding Cuby device: %s", device.get("name", device["id"]))
-        entities.append(CubyClimate(api, device))
-    
-    async_add_entities(entities)
+    """Add a climate entity for every A/C controller."""
+    coordinator = entry.runtime_data
+    async_add_entities(
+        CubyClimate(coordinator, device_id)
+        for device_id, device in coordinator.data.items()
+        if not device.is_gas
+    )
 
-class CubyClimate(ClimateEntity):
-    """Representation of a Cuby climate device."""
 
-    _attr_has_entity_name = True
-    _enable_turn_on_off_backwards_compatibility = False
+class CubyClimate(CubyEntity, ClimateEntity):
+    """An A/C controlled by a Cuby."""
 
-    def __init__(self, api: CubyAPI, device: dict):
-        """Initialize the climate device."""
-        self._api = api
-        self._device = device
-        self._attr_unique_id = device["id"]
-        self._attr_name = device.get("name", f"Cuby AC {device['id']}")
-        self._attr_supported_features = (
-            ClimateEntityFeature.TARGET_TEMPERATURE
-            | ClimateEntityFeature.FAN_MODE
-            | ClimateEntityFeature.TURN_ON
-            | ClimateEntityFeature.TURN_OFF
-        )
-        self._attr_hvac_modes = list(HVAC_MODES.values())
-        self._attr_fan_modes = list(FAN_MODES.values())
-        self._attr_temperature_unit = UnitOfTemperature.CELSIUS
-        self._attr_min_temp = 16
-        self._attr_max_temp = 30
-        self._attr_target_temperature_step = 1
-        self._attr_hvac_mode = HVACMode.OFF
-        self._attr_current_temperature = None
-        self._attr_target_temperature = None
-        self._attr_fan_mode = FAN_AUTO
-        self._state = {}
+    _attr_name = None
+    _attr_hvac_modes = [HVACMode.OFF, *HVAC_TO_CUBY]
+    _attr_fan_modes = FAN_MODES
+    _attr_swing_modes = VERTICAL_VANE
+    _attr_swing_horizontal_modes = HORIZONTAL_VANE
+    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_min_temp = 16
+    _attr_max_temp = 30
+    _attr_target_temperature_step = 1
+    _attr_supported_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.SWING_MODE
+        | ClimateEntityFeature.SWING_HORIZONTAL_MODE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
+    )
 
-    async def async_added_to_hass(self) -> None:
-        """Run when entity about to be added to hass."""
-        await super().async_added_to_hass()
-        await self.async_update()
+    def __init__(self, coordinator: CubyCoordinator, device_id: str) -> None:
+        super().__init__(coordinator, device_id)
 
-    async def async_update(self) -> None:
-        """Update the entity."""
+    @property
+    def _state(self) -> dict[str, Any]:
+        device = self.device
+        return (device.state or {}) if device else {}
+
+    @property
+    def available(self) -> bool:
+        device = self.device
+        return super().available and device is not None and device.state is not None
+
+    @property
+    def hvac_mode(self) -> HVACMode | None:
+        state = self._state
+        if state.get("power") == "off":
+            return HVACMode.OFF
+        return CUBY_TO_HVAC.get(state.get("mode"))
+
+    @property
+    def target_temperature(self) -> float | None:
+        return to_float(self._state.get("temperature"))
+
+    @property
+    def current_temperature(self) -> float | None:
+        return to_float(self.device.data.get("temperature")) if self.device else None
+
+    @property
+    def current_humidity(self) -> float | None:
+        return to_float(self.device.data.get("humidity")) if self.device else None
+
+    @property
+    def fan_mode(self) -> str | None:
+        return self._state.get("fan")
+
+    @property
+    def swing_mode(self) -> str | None:
+        return self._state.get("verticalVane")
+
+    @property
+    def swing_horizontal_mode(self) -> str | None:
+        return self._state.get("horizontalVane")
+
+    async def _async_send(self, command: dict[str, Any]) -> None:
         try:
-            self._state = await self._api.get_device_state(self._device["id"])
-            if self._state:
-                self._attr_current_temperature = self._state.get("current_temperature")
-                self._attr_target_temperature = self._state.get("target_temperature")
-                self._attr_hvac_mode = HVAC_MODES.get(
-                    self._state.get("mode", "off"), HVACMode.OFF
-                )
-                self._attr_fan_mode = FAN_MODES.get(
-                    self._state.get("fan_mode", "auto"), FAN_AUTO
-                )
-        except Exception as err:
-            _LOGGER.error("Error updating climate entity: %s", err)
-            self._attr_available = False
-
-    async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperature."""
-        temperature = kwargs.get(ATTR_TEMPERATURE)
-        if temperature is None:
-            return
-
-        await self._api.set_ac_temperature(self._device["id"], temperature)
+            new_state = await self.coordinator.api.async_send_command(
+                self._device_id, command
+            )
+        except CubyCommandTimeout as err:
+            raise HomeAssistantError(
+                f"{self.device.name if self.device else self._device_id} "
+                "did not acknowledge the command"
+            ) from err
+        except CubyError as err:
+            raise HomeAssistantError(f"Could not send the command: {err}") from err
+        # Prefer the state the Cuby reports; fall back to what was sent.
+        sent = {k: v for k, v in command.items() if k != "type"}
+        self.coordinator.apply_state(self._device_id, {**sent, **new_state})
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set new target hvac mode."""
-        mode = next(
-            (k for k, v in HVAC_MODES.items() if v == hvac_mode),
-            "off"
-        )
         if hvac_mode == HVACMode.OFF:
-            await self._api.set_ac_power(self._device["id"], False)
-        else:
-            # Ensure the AC is on when changing modes
-            await self._api.set_ac_full_state(
-                self._device["id"],
-                {
-                    "power": True,
-                    "mode": mode
-                }
-            )
+            await self._async_send({"type": "power", "power": "off"})
+            return
+        await self._async_send(
+            {"type": "mode", "power": "on", "mode": HVAC_TO_CUBY[hvac_mode]}
+        )
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            await self.async_set_hvac_mode(hvac_mode)
+        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
+            temp = int(round(min(max(temperature, self.min_temp), self.max_temp)))
+            await self._async_send({"type": "temperature", "temperature": temp})
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        """Set new target fan mode."""
-        mode = next(
-            (k for k, v in FAN_MODES.items() if v == fan_mode),
-            "auto"
+        await self._async_send({"type": "fan", "fan": fan_mode})
+
+    async def async_set_swing_mode(self, swing_mode: str) -> None:
+        await self._async_send({"type": "verticalVane", "verticalVane": swing_mode})
+
+    async def async_set_swing_horizontal_mode(self, swing_horizontal_mode: str) -> None:
+        await self._async_send(
+            {"type": "horizontalVane", "horizontalVane": swing_horizontal_mode}
         )
-        await self._api.set_ac_fan_mode(self._device["id"], mode)
 
     async def async_turn_on(self) -> None:
-        """Turn the entity on."""
-        await self._api.set_ac_power(self._device["id"], True)
+        await self._async_send({"type": "power", "power": "on"})
 
     async def async_turn_off(self) -> None:
-        """Turn the entity off."""
-        await self._api.set_ac_power(self._device["id"], False)
+        await self._async_send({"type": "power", "power": "off"})
